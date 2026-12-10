@@ -1,0 +1,83 @@
+name: Build Poco F1 Droidspaces Kernel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          depth: 1
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache cpio curl device-tree-compiler flex git libelf-dev libssl-dev libncurses-dev python3 zip gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Download AOSP Clang
+        run: |
+          mkdir -p clang
+          curl -fL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r522817.tar.gz" | tar -xz -C clang
+
+      - name: Configure Kernel & Patch Droidspaces
+        run: |
+          export PATH="$PWD/clang/bin:$PATH"
+          if [ -f arch/arm64/configs/vendor/xiaomi/mi845_defconfig ]; then
+            make O=out ARCH=arm64 vendor/xiaomi/mi845_defconfig vendor/xiaomi/beryllium.config
+          elif [ -f arch/arm64/configs/beryllium_defconfig ]; then
+            make O=out ARCH=arm64 beryllium_defconfig
+          else
+            make O=out ARCH=arm64 sdm845-perf_defconfig vendor/xiaomi/mi845.config vendor/xiaomi/beryllium.config
+          fi
+
+          ./scripts/config --file out/.config \
+            -e NAMESPACES \
+            -e PID_NS \
+            -e UTS_NS \
+            -e IPC_NS \
+            -e SYSVIPC \
+            -e POSIX_MQUEUE \
+            -e SYSCTL \
+            -e SECCOMP \
+            -e USER_NS \
+            -e CFS_BANDWIDTH \
+            -e CGROUP_PIDS \
+            -e MEMCG \
+            -e MEMCG_SWAP \
+            -e NET_NS \
+            -e VETH \
+            -e BRIDGE \
+            -e MACVLAN \
+            -e OVERLAY_FS \
+            -d ANDROID_PARANOID_NETWORK
+
+          make O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- olddefconfig
+
+      - name: Compile Kernel
+        run: |
+          export PATH="$PWD/clang/bin:$PATH"
+          make -j$(nproc --all) O=out ARCH=arm64 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+      - name: Package AnyKernel3 Zip
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git
+          rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
+          sed -i 's|^device.name1=.*|device.name1=beryllium|g' AnyKernel3/anykernel.sh
+          sed -i 's|^device.name2=.*|device.name2=PocoF1|g' AnyKernel3/anykernel.sh
+          sed -i 's|^BLOCK=.*|BLOCK=/dev/block/bootdevice/by-name/boot;|g' AnyKernel3/anykernel.sh
+          cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
+          cd AnyKernel3
+          zip -r9 ../AnyKernel3-beryllium-droidspaces.zip *
+
+      - name: Upload Kernel Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnyKernel3-beryllium-droidspaces
+          path: AnyKernel3-beryllium-droidspaces.zip
